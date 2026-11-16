@@ -22,6 +22,9 @@ namespace NameParser.UI.ViewModels
             }
         }
 
+        public bool IsMember { get; set; }
+        public bool IsChallenger { get; set; }
+
         public string Name
         {
             get => _name;

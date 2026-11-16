@@ -20,10 +20,13 @@ namespace NameParser.UI.ViewModels
 {
     public class MemberMailingViewModel : ViewModelBase
     {
+        private const string SenderAddress = "seraing.athl@gmail.com";
+        private const string MemberSenderName = "Ser Athl (Hors-Stade)";
+        private const string ChallengerSenderName = "Challenge Lucien Campeggio";
+
         private readonly RaceEventRepository _raceEventRepository;
         private readonly RaceRepository _raceRepository;
         private readonly ClassificationRepository _classificationRepository;
-        private readonly JsonMemberRepository _memberRepository;
         private readonly DatabaseMemberRepository _databaseMemberRepository;
         private readonly RecentRaceVmaRepository _recentRaceVmaRepository;
         private readonly NameParser.Application.Services.VmaExtrapolationService _vmaExtrapolationService;
@@ -65,7 +68,6 @@ namespace NameParser.UI.ViewModels
             _raceEventRepository = new RaceEventRepository();
             _raceRepository = new RaceRepository();
             _classificationRepository = new ClassificationRepository();
-            _memberRepository = new JsonMemberRepository();
             _databaseMemberRepository = new DatabaseMemberRepository();
             _recentRaceVmaRepository = new RecentRaceVmaRepository();
             _vmaExtrapolationService = new NameParser.Application.Services.VmaExtrapolationService(_databaseMemberRepository);
@@ -676,47 +678,32 @@ namespace NameParser.UI.ViewModels
         {
             try
             {
-                var memberJsonPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Members.json");
-
-                if (!File.Exists(memberJsonPath))
-                {
-                    MessageBox.Show("Members.json file not found. Please make sure the file exists in the application directory.", 
-                        "File Not Found", MessageBoxButton.OK, MessageBoxImage.Error);
-                    return;
-                }
-
-                var jsonContent = File.ReadAllText(memberJsonPath);
-                var members = System.Text.Json.JsonSerializer.Deserialize<List<MemberDto>>(jsonContent);
-
-                if (members == null || !members.Any())
-                {
-                    MessageBox.Show("No members found in Members.json.", "Information", MessageBoxButton.OK, MessageBoxImage.Information);
-                    return;
-                }
-
-                // Clean and categorize email addresses
-                var memberEmails = members
-                    .Where(m => !string.IsNullOrWhiteSpace(m.Email))
+                var memberEmails = _databaseMemberRepository.GetAll()
+                    .Where(m => m.IsMember && !string.IsNullOrWhiteSpace(m.Email))
                     .Select(m => new
                     {
                         Email = CleanEmailAddress(m.Email),
-                        IsChallenger = m.IsChallenger ?? false,
-                        Vma = m.Vma
+                         IsMember = m.IsMember,
+                         IsChallenger = m.IsChallenger
                     })
-                    .Where(m => !string.IsNullOrWhiteSpace(m.Email)) // Filter out invalid emails after cleaning
-                    .GroupBy(m => m.Email, StringComparer.OrdinalIgnoreCase) // Group by email to remove duplicates
-                    .Select(g => g.First()) // Take first of each duplicate group
+                    .Where(m => !string.IsNullOrWhiteSpace(m.Email))
+                    .GroupBy(m => m.Email, StringComparer.OrdinalIgnoreCase)
+                     .Select(g => new
+                     {
+                         Email = g.Key,
+                         IsChallenger = !g.Any(m => m.IsMember) && g.Any(m => m.IsChallenger)
+                     })
                     .ToList();
 
                 if (!memberEmails.Any())
                 {
-                    MessageBox.Show("No members with valid email addresses found in Members.json.", "Information", MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageBox.Show("No members with valid email addresses found in the database.", "Information", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
 
-                var emailList = string.Join("\n", memberEmails.Take(10).Select(m => $"{m.Email} ({(m.IsChallenger ? "Challenger" : "Member")}"));
+                var emailList = string.Join("\n", memberEmails.Take(10).Select(m => $"{m.Email} ({(m.IsChallenger ? "Challenger" : "Member")})"));
                 var result = MessageBox.Show(
-                    $"This will send the email to {memberEmails.Count} member(s) from Members.json.\n\nRecipients:\n{emailList}" +
+                    $"This will send the email to {memberEmails.Count} member(s) from the database.\n\nRecipients:\n{emailList}" +
                     (memberEmails.Count > 10 ? $"\n... and {memberEmails.Count - 10} more" : "") +
                     "\n\nAre you sure you want to continue?",
                     "Confirm Send",
@@ -727,7 +714,6 @@ namespace NameParser.UI.ViewModels
 
                 IsSending = true;
 
-                // VMA is stored in the database (VmaHistory), not in Members.json.
                 // Build an email -> selected VMA lookup (tested first, then extrapolated,
                 // most recent of each) so each recipient's recap is resolved.
                 var vmaByEmail = new Dictionary<string, VmaSelection>(StringComparer.OrdinalIgnoreCase);
@@ -807,16 +793,6 @@ namespace NameParser.UI.ViewModels
             email = email.Replace(" ", "");
 
             return email;
-        }
-
-        private class MemberDto
-        {
-            public string FirstName { get; set; }
-            public string LastName { get; set; }
-            public string Email { get; set; }
-            public bool? IsMember { get; set; }
-            public bool? IsChallenger { get; set; }
-            public double? Vma { get; set; }
         }
 
         // ------------------------------------------------------------------
@@ -1036,7 +1012,7 @@ namespace NameParser.UI.ViewModels
                 StatusMessage = $"Envoi à {recipient.Email}...";
 
                 var vma = SelectVma(recipient.FirstName, recipient.LastName);
-                await SendEmailAsync(recipient.Email, EmailSubject, BuildBodyForRecipient(vma));
+                await SendEmailAsync(recipient.Email, EmailSubject, BuildBodyForRecipient(vma), recipient.IsChallenger && !recipient.IsMember);
 
                 StatusMessage = $"✅ Email envoyé à {recipient.Email}.";
                 MessageBox.Show($"Email envoyé à {recipient.Email}.",
@@ -1106,7 +1082,7 @@ namespace NameParser.UI.ViewModels
                     {
                         StatusMessage = $"Envoi à {recipient.Email}... ({successCount + failCount + 1}/{recipients.Count})";
                         var vma = SelectVma(recipient.FirstName, recipient.LastName);
-                        await SendEmailAsync(recipient.Email, EmailSubject, BuildBodyForRecipient(vma), recipient.IsChallenger);
+                         await SendEmailAsync(recipient.Email, EmailSubject, BuildBodyForRecipient(vma), recipient.IsChallenger && !recipient.IsMember);
                         successCount++;
 
                         // Delay to avoid rate limiting.
@@ -1592,8 +1568,8 @@ namespace NameParser.UI.ViewModels
             var message = new MimeMessage();
 
             // Use different sender name based on recipient type
-            var senderName = isChallenger ? "Challenge Lucien Campeggio" : "Ser Athl (Hors-Stade)";
-            message.From.Add(new MailboxAddress(senderName, _gmailAddress));
+            var senderName = isChallenger ? ChallengerSenderName : MemberSenderName;
+            message.From.Add(new MailboxAddress(senderName, SenderAddress));
             message.To.Add(new MailboxAddress("", toEmail));
             message.Subject = subject;
 

@@ -403,6 +403,10 @@ namespace NameParser.Migrations
                     b.Property<double?>("EstimatedVma")
                         .HasColumnType("float");
 
+                    b.Property<string>("CalculationDetails")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
                     b.Property<DateTime?>("RaceDate")
                         .HasColumnType("datetime2");
 
@@ -438,8 +442,7 @@ namespace NameParser.Migrations
                         .HasColumnType("datetime2");
 
                     b.Property<string>("Details")
-                        .HasMaxLength(1000)
-                        .HasColumnType("nvarchar(1000)");
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<bool>("IsSuccess")
                         .HasColumnType("bit");

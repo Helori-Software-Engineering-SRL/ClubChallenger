@@ -6,6 +6,7 @@ using NameParser.Application.Services;
 using NameParser.Domain.Entities;
 using NameParser.Domain.Repositories;
 using NameParser.Domain.Services;
+using NameParser.Infrastructure.Data;
 using NameParser.Infrastructure.Repositories;
 using NameParser.Infrastructure.Services;
 
@@ -25,11 +26,12 @@ namespace NameParser.Examples
             try
             {
                 // Setup repositories and services
-                var memberRepository = new JsonMemberRepository("Members.json");
+                DatabaseInitializer.Initialize();
+                var memberRepository = new DatabaseMemberRepository();
                 var members = memberRepository.GetMembersWithLastName();
                 var pointsCalculationService = new PointsCalculationService();
 
-                Console.WriteLine($"Loaded {members.Count} members from Members.json\n");
+                Console.WriteLine($"Loaded {members.Count} members from the database\n");
 
                 // Example 1: Direct URL Processing
                 Example1_DirectUrlProcessing(members, pointsCalculationService);

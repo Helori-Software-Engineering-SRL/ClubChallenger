@@ -10,10 +10,8 @@ using NameParser.Infrastructure.Repositories;
 namespace NameParser.Application.Services
 {
 	/// <summary>
-	/// Extrapolates an athlete's VMA from their race times by calibrating a linear
-	/// regression (average race speed -> VMA) on members who already have a measured
-	/// (tested) VMA. Falls back to a simple VMA/speed ratio when too few calibration
-	/// points are available.
+	/// Extrapolates an athlete's VMA from their race times by calibrating the average
+	/// race-speed percentage of members who already have a measured (tested) VMA.
 	/// </summary>
 	public class VmaExtrapolationService
 	{
@@ -109,8 +107,9 @@ namespace NameParser.Application.Services
 			int maxRaces = 5, int monthsWindow = 3, bool rejectOutliers = false)
 		{
 			var measuredVmas = _memberRepository.GetLatestMeasuredVmas();
-			var averageSpeeds = GetAverageSpeedByMember();
-			var calibration = BuildCalibration(firstName, lastName, averageSpeeds, measuredVmas);
+			var memberNames = _memberRepository.GetAll()
+				.GroupBy(m => DatabaseMemberRepository.NormalizeName(m.FirstName, m.LastName))
+				.ToDictionary(g => g.Key, g => $"{g.First().FirstName} {g.First().LastName}".Trim(), StringComparer.Ordinal);
 
 			var races = GetRecentRacesForMember(firstName, lastName, maxRaces, monthsWindow);
 
@@ -122,17 +121,18 @@ namespace NameParser.Application.Services
 
 			if (races.Count == 0)
 			{
-				result.Details = "Aucune course dans les 3 derniers mois : estimation impossible.";
+				result.Details = "Aucune course dans la période : estimation impossible.";
 				return result;
 			}
 
 			var estimates = new List<double>();
 			foreach (var race in races)
 			{
+				var calibration = BuildRaceCalibration(race.RaceId, firstName, lastName, measuredVmas, memberNames);
 				double? estimated = null;
 				if (calibration != null && race.Speed > 0)
 				{
-					var value = calibration(race.Speed);
+					var value = calibration.Estimate(race.Speed);
 					if (value.HasValue && value.Value > 0)
 						estimated = Math.Round(value.Value, 1);
 				}
@@ -144,7 +144,10 @@ namespace NameParser.Application.Services
 					DistanceKm = race.DistanceKm,
 					RaceDate = race.RaceDate,
 					Speed = race.Speed,
-					EstimatedVma = estimated
+					EstimatedVma = estimated,
+					CalculationDetails = estimated.HasValue
+						? calibration.FormatCalculation(race.Speed, estimated.Value)
+						: DescribeRaceCalibrationFailure(race)
 				});
 
 				if (estimated.HasValue)
@@ -153,24 +156,89 @@ namespace NameParser.Application.Services
 
 			if (estimates.Count == 0)
 			{
-				result.Details = $"{races.Count} course(s) trouvée(s) mais aucune donnée de calibration exploitable : estimation impossible.";
+				result.Details = $"{races.Count} course(s) trouvée(s), mais aucune estimation exploitable : chaque course doit disposer d’au moins un autre athlète testé sur cette même course.";
 				return result;
 			}
 
+			List<double> valuesToAverage;
+			string averagingDetails;
 			if (rejectOutliers)
 			{
-				var kept = RejectOutliersAroundMedian(estimates, 0.15);
-				var excluded = estimates.Count - kept.Count;
-				result.AverageVma = Math.Round(kept.Average(), 1);
-				result.Details = excluded > 0
-					? $"VMA moyenne tout temps sur {kept.Count} course(s) (±15 % autour de la médiane, {excluded} écartée(s))."
-					: $"VMA moyenne tout temps sur {kept.Count} course(s) (±15 % autour de la médiane).";
-				return result;
+				valuesToAverage = RejectOutliersAroundMedian(estimates, 0.15);
+				var excluded = estimates.Count - valuesToAverage.Count;
+				averagingDetails = $"Filtre : valeurs à ±15 % de la médiane; {excluded} course(s) écartée(s), {valuesToAverage.Count} conservée(s).";
+			}
+			else
+			{
+				valuesToAverage = estimates;
+				averagingDetails = $"Courses retenues : {valuesToAverage.Count} (maximum {maxRaces}, fenêtre de {monthsWindow} mois).";
 			}
 
-			result.AverageVma = Math.Round(estimates.Average(), 1);
-			result.Details = $"VMA moyenne estimée sur {estimates.Count} course(s) récente(s) (≤ {maxRaces}, {monthsWindow} derniers mois).";
+			result.AverageVma = Math.Round(valuesToAverage.Average(), 1);
+			result.Details = $"Calibration effectuée séparément pour chaque course, uniquement avec les athlètes testés présents sur cette course ; l’athlète cible est exclu.{Environment.NewLine}{averagingDetails}{Environment.NewLine}Formule de moyenne : VMA moyenne = somme des VMA estimées conservées / {valuesToAverage.Count} = {Fmt(result.AverageVma.Value)} km/h (arrondie au dixième). Les détails des références et de l’équation appliquée figurent sur les lignes « VMA course ».";
 			return result;
+		}
+
+		private CalibrationModel BuildRaceCalibration(int? raceId, string firstName, string lastName,
+			Dictionary<string, double> measuredVmas, IReadOnlyDictionary<string, string> memberNames)
+		{
+			if (!raceId.HasValue)
+				return null;
+
+			var targetKey = DatabaseMemberRepository.NormalizeName(firstName, lastName);
+			using var context = new RaceManagementContext();
+			var rows = context.Classifications
+				.AsNoTracking()
+				.Where(c => c.RaceId == raceId.Value)
+				.Select(c => new
+				{
+					c.MemberFirstName,
+					c.MemberLastName,
+					c.Speed,
+					c.RaceTime,
+					DistanceKm = (int?)c.Race.DistanceKm
+				})
+				.ToList();
+
+			var pointsByMember = new Dictionary<string, CalibrationPoint>(StringComparer.Ordinal);
+			foreach (var row in rows)
+			{
+				var key = DatabaseMemberRepository.NormalizeName(row.MemberFirstName, row.MemberLastName);
+				if (string.Equals(key, targetKey, StringComparison.Ordinal)
+					|| !measuredVmas.TryGetValue(key, out var testedVma)
+					|| testedVma <= 0)
+					continue;
+
+				double? speed = row.Speed;
+				if ((!speed.HasValue || speed.Value <= 0)
+					&& row.RaceTime.HasValue && row.RaceTime.Value.TotalHours > 0
+					&& row.DistanceKm.HasValue && row.DistanceKm.Value > 0)
+				{
+					speed = row.DistanceKm.Value / row.RaceTime.Value.TotalHours;
+				}
+
+				if (!speed.HasValue || speed.Value <= 0)
+					continue;
+
+				var memberName = memberNames.TryGetValue(key, out var name) ? name : $"{row.MemberFirstName} {row.MemberLastName}".Trim();
+				var point = new CalibrationPoint(memberName, speed.Value, testedVma);
+				if (!pointsByMember.TryGetValue(key, out var existing) || point.AverageRaceSpeed > existing.AverageRaceSpeed)
+					pointsByMember[key] = point;
+			}
+
+			var points = pointsByMember.Values.ToList();
+			if (points.Count == 0)
+				return null;
+
+			var averageSpeedPercentage = points.Average(p => p.AverageRaceSpeed / p.TestedVma * 100.0);
+			return new CalibrationModel(points, averageSpeedPercentage);
+		}
+
+		private static string DescribeRaceCalibrationFailure(RecentRaceRow race)
+		{
+			return race.RaceId.HasValue
+				? "Estimation impossible : aucun autre athlète avec une VMA testée n’a participé à cette même course."
+				: "Estimation impossible : la course ne possède pas d’identifiant permettant de comparer les participants.";
 		}
 
 		/// <summary>
@@ -200,44 +268,34 @@ namespace NameParser.Application.Services
 		}
 
 		/// <summary>
-		/// Builds a calibration function (speed km/h -&gt; estimated VMA km/h) from other
-		/// members' measured VMAs and average race speeds. Returns null when no
-		/// calibration data is available.
+		/// Builds a calibration model from other members' measured VMAs and average race
+		/// speeds. The target member and extrapolated VMAs are excluded. One external
+		/// tested athlete is sufficient; a tested athlete cannot calibrate itself.
 		/// </summary>
-		private Func<double, double?> BuildCalibration(string firstName, string lastName,
+		private CalibrationModel BuildCalibration(string firstName, string lastName,
 			Dictionary<string, (double AvgSpeed, int RaceCount)> averageSpeeds,
-			Dictionary<string, double> measuredVmas)
+			Dictionary<string, double> measuredVmas,
+			IReadOnlyDictionary<string, string> memberNames)
 		{
 			var targetKey = DatabaseMemberRepository.NormalizeName(firstName, lastName);
 
-			var points = new List<(double speed, double vma)>();
+			var points = new List<CalibrationPoint>();
 			foreach (var kv in measuredVmas)
 			{
 				if (string.Equals(kv.Key, targetKey, StringComparison.Ordinal))
 					continue;
 
 				if (averageSpeeds.TryGetValue(kv.Key, out var other) && other.AvgSpeed > 0 && kv.Value > 0)
-					points.Add((other.AvgSpeed, kv.Value));
-			}
-
-			if (points.Count >= 2)
-			{
-				var (slope, intercept) = LinearRegression(points);
-				return speed =>
 				{
-					var predicted = slope * speed + intercept;
-					return predicted > 0 ? predicted : (double?)null;
-				};
+					var memberName = memberNames.TryGetValue(kv.Key, out var name) ? name : kv.Key;
+					points.Add(new CalibrationPoint(memberName, other.AvgSpeed, kv.Value));
+				}
 			}
 
 			if (points.Count >= 1)
 			{
-				var averageRatio = points.Average(p => p.vma / p.speed);
-				return speed =>
-				{
-					var predicted = speed * averageRatio;
-					return predicted > 0 ? predicted : (double?)null;
-				};
+				var averageSpeedPercentage = points.Average(p => p.AverageRaceSpeed / p.TestedVma * 100.0);
+				return new CalibrationModel(points, averageSpeedPercentage);
 			}
 
 			return null;
@@ -329,6 +387,9 @@ namespace NameParser.Application.Services
 
 			var measuredVmas = _memberRepository.GetLatestMeasuredVmas();
 			var averageSpeeds = GetAverageSpeedByMember();
+			var memberNames = _memberRepository.GetAll()
+				.GroupBy(m => DatabaseMemberRepository.NormalizeName(m.FirstName, m.LastName))
+				.ToDictionary(g => g.Key, g => $"{g.First().FirstName} {g.First().LastName}".Trim(), StringComparer.Ordinal);
 			var targetKey = DatabaseMemberRepository.NormalizeName(firstName, lastName);
 
 			var all = new List<NearbyAthlete>();
@@ -341,11 +402,11 @@ namespace NameParser.Application.Services
 				if (!averageSpeeds.TryGetValue(key, out var speedInfo) || speedInfo.AvgSpeed <= 0)
 					continue;
 
-				var calibration = BuildCalibration(member.FirstName, member.LastName, averageSpeeds, measuredVmas);
+				var calibration = BuildCalibration(member.FirstName, member.LastName, averageSpeeds, measuredVmas, memberNames);
 				if (calibration == null)
 					continue;
 
-				var estimated = calibration(speedInfo.AvgSpeed);
+				var estimated = calibration.Estimate(speedInfo.AvgSpeed);
 				if (!estimated.HasValue || estimated.Value <= 0)
 					continue;
 
@@ -536,7 +597,8 @@ namespace NameParser.Application.Services
 						DistanceKm = race.DistanceKm,
 						RaceDate = race.RaceDate,
 						Speed = race.Speed,
-						EstimatedVma = race.EstimatedVma
+						EstimatedVma = race.EstimatedVma,
+						CalculationDetails = race.CalculationDetails
 					});
 				}
 
@@ -585,40 +647,20 @@ namespace NameParser.Application.Services
 					points.Add((other.AvgSpeed, kv.Value));
 			}
 
-			if (points.Count >= 2)
-			{
-				var (slope, intercept) = LinearRegression(points);
-				var predicted = slope * targetSpeed + intercept;
-				if (predicted > 0)
-				{
-					var rounded = Math.Round(predicted, 1);
-					return new PredictionResult
-					{
-						Predicted = rounded,
-						Method = "Regression",
-						PointCount = points.Count,
-						TargetSpeed = targetSpeed,
-						Slope = slope,
-						Intercept = intercept,
-						Details = $"Régression linéaire sur {points.Count} VMA testées (meilleures courses retenues, vitesse moyenne {Fmt(targetSpeed)} km/h sur {target.RaceCount} course(s)) : VMA = {Fmt(slope)} × vitesse + {Fmt(intercept)} = {Fmt(rounded)} km/h."
-					};
-				}
-			}
-
 			if (points.Count >= 1)
 			{
-				var averageRatio = points.Average(p => p.vma / p.speed);
-				var predicted = targetSpeed * averageRatio;
+				var averageSpeedPercentage = points.Average(p => p.speed / p.vma * 100.0);
+				var predicted = targetSpeed / (averageSpeedPercentage / 100.0);
 				if (predicted > 0)
 				{
 					var rounded = Math.Round(predicted, 1);
 					return new PredictionResult
 					{
 						Predicted = rounded,
-						Method = "Ratio",
+						Method = "SpeedPercentage",
 						PointCount = points.Count,
 						TargetSpeed = targetSpeed,
-						Details = $"Trop peu de points pour une régression : ratio moyen VMA/vitesse ({Fmt(averageRatio)}) appliqué à {Fmt(targetSpeed)} km/h = {Fmt(rounded)} km/h."
+						Details = $"Pourcentage moyen de vitesse calculé sur {points.Count} VMA testée(s) : {Fmt(averageSpeedPercentage)} % ; VMA course = {Fmt(targetSpeed)} / ({Fmt(averageSpeedPercentage)} / 100) = {Fmt(rounded)} km/h."
 					};
 				}
 			}
@@ -628,6 +670,17 @@ namespace NameParser.Application.Services
 		}
 
 		private static string Fmt(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+		private static string FmtFormula(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
+
+		private static string DescribeCalibration(CalibrationModel calibration)
+		{
+			if (calibration == null)
+			{
+				return "Calibration impossible : aucune autre personne avec une VMA testée et des courses exploitables. Les VMA extrapolées ne sont jamais utilisées comme références.";
+			}
+
+			return calibration.Describe();
+		}
 
 		private void WriteLog(string firstName, string lastName, PredictionResult prediction)
 		{
@@ -651,6 +704,60 @@ namespace NameParser.Application.Services
 			catch
 			{
 				// Logging must never break the extrapolation itself.
+			}
+		}
+
+		private sealed class CalibrationPoint
+		{
+			public CalibrationPoint(string memberName, double averageRaceSpeed, double testedVma)
+			{
+				MemberName = memberName;
+				AverageRaceSpeed = averageRaceSpeed;
+				TestedVma = testedVma;
+			}
+
+			public string MemberName { get; }
+			public double AverageRaceSpeed { get; }
+			public double TestedVma { get; }
+		}
+
+		private sealed class CalibrationModel
+		{
+			private readonly double _averageSpeedPercentage;
+
+			public CalibrationModel(List<CalibrationPoint> points, double averageSpeedPercentage)
+			{
+				Points = points;
+				_averageSpeedPercentage = averageSpeedPercentage;
+			}
+
+			public List<CalibrationPoint> Points { get; }
+
+			public double? Estimate(double speed)
+			{
+				var predicted = speed / (_averageSpeedPercentage / 100.0);
+				return predicted > 0 ? predicted : (double?)null;
+			}
+
+			public string FormatCalculation(double speed, double estimatedVma)
+			{
+				return $"{Describe()}{Environment.NewLine}Formule : VMA course = {FmtFormula(speed)} / ({FmtFormula(_averageSpeedPercentage)} / 100) = {Fmt(estimatedVma)} km/h.";
+			}
+
+			public string Describe()
+			{
+				var details = new List<string>
+				{
+					$"Calibration sur {Points.Count} athlète(s) : dernière VMA testée uniquement (non extrapolée), athlète cible exclu.",
+					"Pour chaque référence, la vitesse moyenne est calculée sur la moitié la plus rapide des courses exploitables (arrondi supérieur)."
+				};
+
+				details.Add($"Pourcentage moyen de vitesse : moyenne(vitesse moyenne en course / VMA testée × 100) = {FmtFormula(_averageSpeedPercentage)} %. Formule : VMA course = vitesse course / ({FmtFormula(_averageSpeedPercentage)} / 100).");
+
+				details.Add("Points de calibration utilisés (vitesse moyenne en course / VMA testée) :");
+				details.AddRange(Points.OrderBy(p => p.MemberName, StringComparer.OrdinalIgnoreCase)
+					.Select(p => $"- {p.MemberName} : {FmtFormula(p.AverageRaceSpeed)} km/h / {FmtFormula(p.TestedVma)} km/h testés × 100 = {FmtFormula(p.AverageRaceSpeed / p.TestedVma * 100.0)} %"));
+				return string.Join(Environment.NewLine, details);
 			}
 		}
 
@@ -747,27 +854,5 @@ namespace NameParser.Application.Services
 			return result;
 		}
 
-		/// <summary>
-		/// Ordinary least squares linear regression returning (slope, intercept).
-		/// </summary>
-		private static (double slope, double intercept) LinearRegression(IReadOnlyList<(double x, double y)> points)
-		{
-			var n = points.Count;
-			var sumX = points.Sum(p => p.x);
-			var sumY = points.Sum(p => p.y);
-			var sumXy = points.Sum(p => p.x * p.y);
-			var sumXx = points.Sum(p => p.x * p.x);
-
-			var denominator = (n * sumXx) - (sumX * sumX);
-			if (Math.Abs(denominator) < 1e-9)
-			{
-				// Degenerate (all identical speeds): fall back to a flat line at the mean VMA.
-				return (0, sumY / n);
-			}
-
-			var slope = ((n * sumXy) - (sumX * sumY)) / denominator;
-			var intercept = (sumY - (slope * sumX)) / n;
-			return (slope, intercept);
-		}
 	}
 }

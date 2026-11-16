@@ -52,7 +52,23 @@ namespace NameParser.Infrastructure.Data
                 else
                 {
                     // O'Top presenter URLs expose several distances; cache the one nearest this race's distance.
-                    if (NameParser.Infrastructure.Repositories.OtopRaceResultRepository.IsOtopUrl(filePath))
+                    if (NameParser.Infrastructure.Repositories.SudinfoRaceResultRepository.IsSudinfoUrl(filePath))
+                    {
+                        try
+                        {
+                            var html = NameParser.Infrastructure.Repositories.SudinfoRaceResultRepository.DownloadHtml(filePath);
+                            fileContent = System.Text.Encoding.UTF8.GetBytes(html);
+                            fileName = filePath;
+                            fileExtension = ".html";
+                        }
+                        catch (System.Exception ex)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"Error caching Sudinfo URL content: {ex.Message}");
+                            fileName = filePath;
+                            fileExtension = ".url";
+                        }
+                    }
+                    else if (NameParser.Infrastructure.Repositories.OtopRaceResultRepository.IsOtopUrl(filePath))
                     {
                         try
                         {

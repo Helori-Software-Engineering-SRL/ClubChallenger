@@ -2,6 +2,7 @@
 using System.IO;
 using NameParser.Application.Services;
 using NameParser.Domain.Services;
+using NameParser.Infrastructure.Data;
 using NameParser.Infrastructure.Repositories;
 using NameParser.Infrastructure.Services;
 
@@ -16,8 +17,9 @@ namespace NameParser.Presentation
             try
             {
                 var configuration = ParseArguments(args);
+                DatabaseInitializer.Initialize();
 
-                var memberRepository = new JsonMemberRepository(configuration.MembersFileName);
+                var memberRepository = new DatabaseMemberRepository();
                 var raceResultRepository = new ExcelRaceResultRepository();
                 var pointsCalculationService = new PointsCalculationService();
 
@@ -55,15 +57,11 @@ namespace NameParser.Presentation
         {
             var config = new Configuration
             {
-                Path = ".",
-                MembersFileName = "Members.json"
+                Path = "."
             };
 
             if (args.Length > 0)
                 config.Path = args[0];
-
-            if (args.Length > 1)
-                config.MembersFileName = args[1];
 
             return config;
         }
@@ -71,7 +69,6 @@ namespace NameParser.Presentation
         private class Configuration
         {
             public string Path { get; set; }
-            public string MembersFileName { get; set; }
         }
     }
 }

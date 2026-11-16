@@ -36,7 +36,7 @@ builder.Services.AddHttpClient<FacebookService>();
 // Register application services
 builder.Services.AddScoped<IRaceResultRepository, ExcelRaceResultRepository>();
 builder.Services.AddScoped<IRaceResultRepository, PdfRaceResultRepository>();
-builder.Services.AddScoped<IMemberRepository, JsonMemberRepository>();
+builder.Services.AddScoped<IMemberRepository, DatabaseMemberRepository>();
 builder.Services.AddScoped<RaceRepository>();
 builder.Services.AddScoped<ClassificationRepository>();
 builder.Services.AddScoped<RaceProcessingService>();

@@ -182,7 +182,7 @@
                             <!-- Distance Files Upload -->
                             <GroupBox Header="Upload Results by Distance" Margin="5">
                                 <StackPanel>
-                                    <TextBlock Text="Select a file or enter an ACN Timing URL for each distance (only distances with files/URLs will be processed):" 
+                                    <TextBlock Text="Select a file or enter a race-results URL for each distance (only distances with files/URLs will be processed):" 
                                               TextWrapping="Wrap" Margin="0,0,0,10" FontStyle="Italic"/>
 
                                     <ItemsControl ItemsSource="{Binding AvailableDistancesForUpload}">
@@ -218,7 +218,7 @@
 
                                                         <!-- URL Input -->
                                                         <StackPanel Grid.Row="2" Margin="0,0,0,5">
-                                                            <TextBlock Text="ACN Timing URL:" FontWeight="SemiBold" Margin="0,0,0,3"/>
+                                                            <TextBlock Text="Race results URL:" FontWeight="SemiBold" Margin="0,0,0,3"/>
                                                             <Grid>
                                                                 <Grid.ColumnDefinitions>
                                                                     <ColumnDefinition Width="*"/>
@@ -228,7 +228,7 @@
                                                                 <TextBox Grid.Column="0" 
                                                                         Text="{Binding FilePath, UpdateSourceTrigger=PropertyChanged}" 
                                                                         Background="#FFFFFF"
-                                                                        ToolTip="Enter ACN Timing URL (e.g., https://www.acn-timing.com/...)"
+                                                                        ToolTip="Enter an ACN Timing or Challenge La Meuse URL"
                                                                         FontSize="11" Margin="0,0,5,0"/>
 
                                                                 <Button Grid.Column="1" Content="Clear"
@@ -302,7 +302,7 @@
                                 <LineBreak/>
                                 <Run Text="• Click 'Browse File...' and select an Excel (.xlsx) or PDF file"/>
                                 <LineBreak/>
-                                <Run Text="• Enter an ACN Timing URL directly in the URL field"/>
+                                <Run Text="• Enter an ACN Timing or Challenge La Meuse classification URL directly in the URL field"/>
                                 <LineBreak/>
                                 <Run Text="• You can mix files and URLs for different distances"/>
                                 <LineBreak/>
@@ -338,6 +338,10 @@
                                     <TextBlock Text="• Copy the full URL from your browser" TextWrapping="Wrap" Margin="5,2,5,0"/>
                                     <TextBlock Text="• Example: https://www.acn-timing.com/?lng=FR#/events/..." TextWrapping="Wrap" Margin="5,2,5,0"/>
                                     <TextBlock Text="• System automatically fetches and parses results" TextWrapping="Wrap" Margin="5,2,5,0"/>
+
+                                    <TextBlock Text="Challenge La Meuse URLs:" FontWeight="SemiBold" Margin="0,10,0,0"/>
+                                    <TextBlock Text="• Example: https://challengelameuse.sudinfo.be/classification/2985/" TextWrapping="Wrap" Margin="5,2,5,0"/>
+                                    <TextBlock Text="• System automatically fetches the classification table" TextWrapping="Wrap" Margin="5,2,5,0"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -1307,7 +1311,7 @@
                                    Background="#FF9800" Foreground="White" FontWeight="Bold"
                                    Width="200" Margin="5"
                                    Visibility="{Binding IsMemberMailingSelected, Converter={StaticResource BoolToVisibilityConverter}}"
-                                   ToolTip="Send to all members from Members.json"/>
+                                   ToolTip="Send to members registered in the database"/>
 
                             <!-- Challenge Send Button -->
                             <Button Grid.Column="1" Content="📤 Send to All Challengers" 

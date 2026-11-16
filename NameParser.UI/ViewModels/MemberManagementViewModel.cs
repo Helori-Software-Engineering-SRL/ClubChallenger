@@ -345,7 +345,7 @@ namespace NameParser.UI.ViewModels
 								Date = line.RaceDate ?? recentRaceLog.CreatedDate,
 								Vma = line.EstimatedVma,
 								Type = "VMA course",
-								Details = $"{line.RaceName}{distance} — vitesse {line.Speed.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)} km/h",
+								Details = $"{line.RaceName}{distance} — vitesse {line.Speed.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)} km/h. {line.CalculationDetails}",
 								RecordId = null
 							});
 						}

@@ -33,6 +33,7 @@ namespace NameParser.Application.Services
 		public DateTime RaceDate { get; set; }
 		public double Speed { get; set; }
 		public double? EstimatedVma { get; set; }
+		public string CalculationDetails { get; set; }
 	}
 
 	/// <summary>

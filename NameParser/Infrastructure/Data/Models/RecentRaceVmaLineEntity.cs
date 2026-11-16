@@ -35,6 +35,10 @@ namespace NameParser.Infrastructure.Data.Models
 		/// <summary>VMA (km/h) estimated from this single race.</summary>
 		public double? EstimatedVma { get; set; }
 
+		/// <summary>The formula with this race's speed substituted into the calibration.</summary>
+		[MaxLength(1000)]
+		public string CalculationDetails { get; set; }
+
 		public RecentRaceVmaLogEntity RecentRaceVmaLog { get; set; }
 	}
 }

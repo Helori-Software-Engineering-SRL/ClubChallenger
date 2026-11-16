@@ -41,9 +41,8 @@ namespace NameParser.Infrastructure.Data.Models
 		public bool IsSuccess { get; set; }
 
 		/// <summary>
-		/// Human-readable explanation of how the value was derived (or why it failed).
+		/// Human-readable calculation explanation, including tested calibration points.
 		/// </summary>
-		[MaxLength(1000)]
 		public string Details { get; set; }
 
 		public List<RecentRaceVmaLineEntity> Lines { get; set; } = new List<RecentRaceVmaLineEntity>();

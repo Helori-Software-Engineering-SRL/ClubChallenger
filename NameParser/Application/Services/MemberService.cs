@@ -19,6 +19,9 @@ namespace NameParser.Application.Services
 
         public List<Member> GetAllMembersAndChallengers()
         {
+            if (ReferenceEquals(_memberRepository, _challengerRepository))
+                return _memberRepository.GetMembersWithLastName();
+
             var members = _memberRepository.GetMembersWithLastName()
                 .Select(m => new Member(m.FirstName, m.LastName, m.Email, isMember: true, isChallenger: false))
                 .ToList();

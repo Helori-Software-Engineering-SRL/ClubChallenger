@@ -35,6 +35,7 @@ namespace NameParser.UI.ViewModels
         private readonly ClassificationRepository _classificationRepository;
         private readonly RaceEventRepository _raceEventRepository;
         private readonly ChallengeRepository _challengeRepository;
+        private readonly DatabaseMemberRepository _databaseMemberRepository;
         private readonly VmaExtrapolationService _vmaExtrapolationService;
         private readonly FacebookService _facebookService;
         private string _selectedFilePath;
@@ -67,7 +68,8 @@ namespace NameParser.UI.ViewModels
             _classificationRepository = new ClassificationRepository();
             _raceEventRepository = new RaceEventRepository();
             _challengeRepository = new ChallengeRepository();
-            _vmaExtrapolationService = new VmaExtrapolationService(new DatabaseMemberRepository());
+            _databaseMemberRepository = new DatabaseMemberRepository();
+            _vmaExtrapolationService = new VmaExtrapolationService(_databaseMemberRepository);
 
 
             // Initialize Facebook Service
@@ -461,7 +463,6 @@ namespace NameParser.UI.ViewModels
         {
             if (IsMemberMailingSelected)
             {
-                // Update member count from Members.json
                 StatusMessage = $"Ready to send to members (count will be calculated before sending)";
             }
             else
@@ -517,10 +518,7 @@ namespace NameParser.UI.ViewModels
                     int? raceEventId = SelectedRaceEvent?.Id;
                     _raceRepository.SaveRace(raceDistance, yearToSave, SelectedFilePath, IsHorsChallenge, raceEventId);
 
-                    var memberRepository = new JsonMemberRepository("Members.json");
-                    var challengerRepository = new JsonMemberRepository("Challenge.json");
-                    var memberService = new MemberService(memberRepository, challengerRepository);
-                    var allMembers = memberService.GetAllMembersAndChallengers();
+                    var allMembers = _databaseMemberRepository.GetMembersWithLastName();
 
                     // Select appropriate parser based on file type (URL or local file)
                     IRaceResultRepository raceResultRepository;
@@ -531,7 +529,11 @@ namespace NameParser.UI.ViewModels
 
                     if (isUrl)
                     {
-                        if (OtopRaceResultRepository.IsOtopUrl(SelectedFilePath))
+                        if (SudinfoRaceResultRepository.IsSudinfoUrl(SelectedFilePath))
+                        {
+                            raceResultRepository = new SudinfoRaceResultRepository();
+                        }
+                        else if (OtopRaceResultRepository.IsOtopUrl(SelectedFilePath))
                         {
                             // O'Top presenter URLs expose several distances; select the one nearest the entered distance.
                             raceResultRepository = new OtopRaceResultRepository(DistanceKm);
@@ -560,7 +562,7 @@ namespace NameParser.UI.ViewModels
                     var pointsCalculationService = new PointsCalculationService();
 
                     var raceProcessingService = new RaceProcessingService(
-                        memberRepository,
+                        _databaseMemberRepository,
                         raceResultRepository,
                         pointsCalculationService);
 
@@ -667,7 +669,14 @@ namespace NameParser.UI.ViewModels
                                 // O'Top races: always re-fetch fresh from the presenter URL on reprocess.
                                 // The cached payload may be stale/empty (e.g. results not yet published when first saved),
                                 // and the presenter URL is stable, so a refresh is cheap and correct.
-                                if (OtopRaceResultRepository.IsOtopUrl(race.FileName))
+                                if (SudinfoRaceResultRepository.IsSudinfoUrl(race.FileName))
+                                {
+                                    var html = SudinfoRaceResultRepository.DownloadHtml(race.FileName);
+                                    contentToProcess = System.Text.Encoding.UTF8.GetBytes(html);
+                                    fileExtension = ".html";
+                                    _raceRepository.UpdateRaceFileContent(race.Id, contentToProcess, fileExtension);
+                                }
+                                else if (OtopRaceResultRepository.IsOtopUrl(race.FileName))
                                 {
                                     System.Diagnostics.Debug.WriteLine($"Re-downloading O'Top content from URL: {race.FileName}");
 
@@ -686,7 +695,14 @@ namespace NameParser.UI.ViewModels
                                 {
                                     System.Diagnostics.Debug.WriteLine($"Re-downloading content from URL: {race.FileName}");
 
-                                    if (OtopRaceResultRepository.IsOtopUrl(race.FileName))
+                                    if (SudinfoRaceResultRepository.IsSudinfoUrl(race.FileName))
+                                    {
+                                        var html = SudinfoRaceResultRepository.DownloadHtml(race.FileName);
+                                        contentToProcess = System.Text.Encoding.UTF8.GetBytes(html);
+                                        fileExtension = ".html";
+                                        _raceRepository.UpdateRaceFileContent(race.Id, contentToProcess, fileExtension);
+                                    }
+                                    else if (OtopRaceResultRepository.IsOtopUrl(race.FileName))
                                     {
                                         // O'Top presenter URL: fetch the nearest distance's normalized payload.
                                         var otopDownloader = new OtopWebDownloader();
@@ -742,17 +758,18 @@ namespace NameParser.UI.ViewModels
                                 // Create race distance object from stored data
                                 var raceDistance = new RaceDistance(race.RaceNumber, race.Name, race.DistanceKm);
 
-                                // Get members
-                                var memberRepository = new JsonMemberRepository("Members.json");
-                                var challengerRepository = new JsonMemberRepository("Challenge.json");
-                                var memberService = new MemberService(memberRepository, challengerRepository);
-                                var allMembers = memberService.GetAllMembersAndChallengers();
+                                // Load members and challengers from the database.
+                                var allMembers = _databaseMemberRepository.GetMembersWithLastName();
 
                                 // Select appropriate parser based on file extension
                                 var extension = fileExtension.ToLowerInvariant();
                                 IRaceResultRepository raceResultRepository;
 
-                                if (extension == ".pdf")
+                                if (SudinfoRaceResultRepository.IsSudinfoUrl(race.FileName))
+                                {
+                                    raceResultRepository = new SudinfoRaceResultRepository();
+                                }
+                                else if (extension == ".pdf")
                                 {
                                     raceResultRepository = new PdfRaceResultRepository();
                                 }
@@ -777,7 +794,7 @@ namespace NameParser.UI.ViewModels
                                 var pointsCalculationService = new PointsCalculationService();
 
                                 var raceProcessingService = new RaceProcessingService(
-                                    memberRepository,
+                                    _databaseMemberRepository,
                                     raceResultRepository,
                                     pointsCalculationService);
 
@@ -2949,18 +2966,19 @@ namespace NameParser.UI.ViewModels
                             int year = SelectedUploadRaceEvent.EventDate.Year;
                             _raceRepository.SaveRace(raceDistance, year, distanceUpload.FilePath, false, SelectedUploadRaceEvent.Id);
 
-                            // Get members
-                            var memberRepository = new JsonMemberRepository("Members.json");
-                            var challengerRepository = new JsonMemberRepository("Challenge.json");
-                            var memberService = new MemberService(memberRepository, challengerRepository);
-                            var allMembers = memberService.GetAllMembersAndChallengers();
+                            // Load members and challengers from the database.
+                            var allMembers = _databaseMemberRepository.GetMembersWithLastName();
 
                             // Select appropriate parser based on source type
                             IRaceResultRepository raceResultRepository;
 
                             if (distanceUpload.IsUrl)
                             {
-                                if (OtopRaceResultRepository.IsOtopUrl(distanceUpload.FilePath))
+                                if (SudinfoRaceResultRepository.IsSudinfoUrl(distanceUpload.FilePath))
+                                {
+                                    raceResultRepository = new SudinfoRaceResultRepository();
+                                }
+                                else if (OtopRaceResultRepository.IsOtopUrl(distanceUpload.FilePath))
                                 {
                                     // O'Top presenter URL - select the distance nearest this upload's distance
                                     raceResultRepository = new OtopRaceResultRepository((double)distanceUpload.DistanceKm);
@@ -2994,7 +3012,7 @@ namespace NameParser.UI.ViewModels
 
                             var pointsCalculationService = new PointsCalculationService();
                             var raceProcessingService = new RaceProcessingService(
-                                memberRepository,
+                                _databaseMemberRepository,
                                 raceResultRepository,
                                 pointsCalculationService);
 

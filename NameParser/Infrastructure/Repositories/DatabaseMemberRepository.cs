@@ -36,7 +36,7 @@ namespace NameParser.Infrastructure.Repositories
 		public List<Member> GetMembersWithLastName()
 		{
 			return GetAll()
-				.Where(m => !string.IsNullOrWhiteSpace(m.LastName))
+				.Where(m => !string.IsNullOrWhiteSpace(m.LastName) && (m.IsMember || m.IsChallenger))
 				.ToList();
 		}
 

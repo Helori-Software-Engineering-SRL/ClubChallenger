@@ -27,11 +27,15 @@ namespace NameParser.UI.ViewModels
 {
     public class ChallengeMailingViewModel : ViewModelBase
     {
+        private const string SenderAddress = "seraing.athl@gmail.com";
+        private const string MemberSenderName = "Ser Athl (Hors-Stade)";
+        private const string ChallengerSenderName = "Challenge Lucien Campeggio";
+
         private readonly ChallengeRepository _challengeRepository;
         private readonly RaceEventRepository _raceEventRepository;
         private readonly RaceRepository _raceRepository;
         private readonly ClassificationRepository _classificationRepository;
-        private readonly JsonMemberRepository _memberRepository;
+        private readonly DatabaseMemberRepository _memberRepository;
         private readonly EmailLogRepository _emailLogRepository;
         private readonly IConfiguration _configuration;
         private readonly LocalizationService _localization;
@@ -56,7 +60,7 @@ namespace NameParser.UI.ViewModels
             _raceEventRepository = new RaceEventRepository();
             _raceRepository = new RaceRepository();
             _classificationRepository = new ClassificationRepository();
-            _memberRepository = new JsonMemberRepository();
+            _memberRepository = new DatabaseMemberRepository();
             _emailLogRepository = new EmailLogRepository();
             _localization = LocalizationService.Instance;
 
@@ -213,34 +217,31 @@ namespace NameParser.UI.ViewModels
             {
                 Recipients.Clear();
 
-                // Read challengers from Challenge.json
-                var challengeJsonPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Challenge.json");
-
-                if (!File.Exists(challengeJsonPath))
-                {
-                    StatusMessage = "Challenge.json file not found.";
-                    return;
-                }
-
-                var jsonContent = File.ReadAllText(challengeJsonPath);
-                var challengers = System.Text.Json.JsonSerializer.Deserialize<List<ChallengerRegistration>>(jsonContent);
-
-                if (challengers == null || !challengers.Any())
-                {
-                    StatusMessage = "No challengers found in Challenge.json.";
-                    return;
-                }
-
-                // Get unique emails
-                var challengerEmails = challengers
-                    .Where(c => !string.IsNullOrWhiteSpace(c.Email))
-                    .GroupBy(c => c.Email.Trim(), StringComparer.OrdinalIgnoreCase)
+                var challengerEmails = _memberRepository.GetAll()
+                    .Where(c => c.IsChallenger && !string.IsNullOrWhiteSpace(c.Email))
+                     .Select(c => new
+                     {
+                         Email = c.Email.Trim(),
+                         c.FirstName,
+                         c.LastName,
+                         c.IsMember,
+                         c.IsChallenger
+                     })
+                     .GroupBy(c => c.Email, StringComparer.OrdinalIgnoreCase)
                     .Select(g => new
                     {
                         Email = g.Key,
-                        Name = $"{g.First().FirstName} {g.First().LastName}"
+                         Name = $"{g.First().FirstName} {g.First().LastName}".Trim(),
+                         IsMember = g.Any(c => c.IsMember),
+                         IsChallenger = g.Any(c => c.IsChallenger)
                     })
                     .ToList();
+
+                if (challengerEmails.Count == 0)
+                {
+                    StatusMessage = "No challengers with email addresses found in the database.";
+                    return;
+                }
 
                 // Get last email log for each recipient
                 foreach (var challenger in challengerEmails)
@@ -251,6 +252,8 @@ namespace NameParser.UI.ViewModels
                     {
                         Email = challenger.Email,
                         Name = challenger.Name,
+                         IsMember = challenger.IsMember,
+                         IsChallenger = challenger.IsChallenger,
                         Status = lastLog == null ? "Pending" : (lastLog.IsSuccess ? "Sent" : "Failed"),
                         LastSentDate = lastLog?.SentDate,
                         LastError = lastLog?.ErrorMessage
@@ -304,7 +307,7 @@ namespace NameParser.UI.ViewModels
                 pdfPath = GenerateDetailedClassificationPdf();
 
                 // Send email
-                await SendEmailAsync(SelectedRecipient.Email, EmailSubject, EmailBody, pdfPath, isTest: false);
+                await SendEmailAsync(SelectedRecipient.Email, EmailSubject, EmailBody, pdfPath, isTest: false, useChallengerSender: !SelectedRecipient.IsMember);
 
                 SelectedRecipient.Status = "Sent";
                 SelectedRecipient.LastSentDate = DateTime.Now;
@@ -651,41 +654,21 @@ namespace NameParser.UI.ViewModels
             string pdfPath = null;
             try
             {
-                // Read all challengers directly from Challenge.json
-                var challengeJsonPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Challenge.json");
-
-                if (!File.Exists(challengeJsonPath))
-                {
-                    MessageBox.Show("Challenge.json file not found. Please make sure the file exists in the application directory.", 
-                        "File Not Found", MessageBoxButton.OK, MessageBoxImage.Error);
-                    return;
-                }
-
-                // Read and parse Challenge.json
-                var jsonContent = File.ReadAllText(challengeJsonPath);
-                var challengers = System.Text.Json.JsonSerializer.Deserialize<List<ChallengerRegistration>>(jsonContent);
-
-                if (challengers == null || !challengers.Any())
-                {
-                    MessageBox.Show("No challengers found in Challenge.json.", "Information", MessageBoxButton.OK, MessageBoxImage.Information);
-                    return;
-                }
-
-                // Extract unique emails (avoid duplicates)
-                var challengerEmails = challengers
-                    .Where(c => !string.IsNullOrWhiteSpace(c.Email))
-                    .Select(c => c.Email.Trim())
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                var challengerEmails = _memberRepository.GetAll()
+                    .Where(c => c.IsChallenger && !string.IsNullOrWhiteSpace(c.Email))
+                     .Select(c => new { Email = c.Email.Trim(), c.IsMember })
+                     .GroupBy(c => c.Email, StringComparer.OrdinalIgnoreCase)
+                     .Select(g => new { Email = g.Key, IsMember = g.Any(c => c.IsMember) })
                     .ToList();
 
                 if (!challengerEmails.Any())
                 {
-                    MessageBox.Show("No challengers with email addresses found in Challenge.json.", "Information", MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageBox.Show("No challengers with email addresses found in the database.", "Information", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
 
                 var result = MessageBox.Show(
-                    $"This will send the email with PDF attachment to {challengerEmails.Count} challenger(s) from Challenge.json.\n\nRecipients:\n{string.Join("\n", challengerEmails.Take(10))}" +
+                    $"This will send the email with PDF attachment to {challengerEmails.Count} challenger(s) from the database.\n\nRecipients:\n{string.Join("\n", challengerEmails.Take(10).Select(e => e.Email))}" +
                     (challengerEmails.Count > 10 ? $"\n... and {challengerEmails.Count - 10} more" : "") +
                     "\n\nAre you sure you want to continue?",
                     "Confirm Send",
@@ -708,8 +691,8 @@ namespace NameParser.UI.ViewModels
                 {
                     try
                     {
-                        StatusMessage = $"Sending to {email}... ({successCount + failCount + 1}/{challengerEmails.Count})";
-                        await SendEmailAsync(email, EmailSubject, EmailBody, pdfPath, isTest: false);
+                        StatusMessage = $"Sending to {email.Email}... ({successCount + failCount + 1}/{challengerEmails.Count})";
+                        await SendEmailAsync(email.Email, EmailSubject, EmailBody, pdfPath, isTest: false, useChallengerSender: !email.IsMember);
                         successCount++;
 
                         // Small delay to avoid rate limiting
@@ -718,7 +701,7 @@ namespace NameParser.UI.ViewModels
                     catch (Exception ex)
                     {
                         failCount++;
-                        errors.Add($"{email}: {ex.Message}");
+                        errors.Add($"{email.Email}: {ex.Message}");
                     }
                 }
 
@@ -760,24 +743,15 @@ namespace NameParser.UI.ViewModels
             }
         }
 
-        // Helper class to deserialize Challenge.json
-        private class ChallengerRegistration
-        {
-            public string Timestamp { get; set; }
-            public string FirstName { get; set; }
-            public string LastName { get; set; }
-            public string Email { get; set; }
-            public string Téléphone { get; set; }
-            public string Team { get; set; }
-        }
-
-        private async System.Threading.Tasks.Task SendEmailAsync(string toEmail, string subject, string body, string attachmentPath = null, bool isTest = false)
+        private async System.Threading.Tasks.Task SendEmailAsync(string toEmail, string subject, string body,
+            string attachmentPath = null, bool isTest = false, bool useChallengerSender = true)
         {
             try
             {
 //#if MAILKIT_INSTALLED
                 var message = new MimeMessage();
-                message.From.Add(new MailboxAddress("Challenge Lucien Campeggio", _gmailAddress));
+                var senderName = useChallengerSender ? ChallengerSenderName : MemberSenderName;
+                message.From.Add(new MailboxAddress(senderName, SenderAddress));
                 message.To.Add(new MailboxAddress("", toEmail));
                 message.Subject = subject;
 

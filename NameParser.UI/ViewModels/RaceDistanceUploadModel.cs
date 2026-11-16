@@ -43,7 +43,7 @@ namespace NameParser.UI.ViewModels
                     return "No file or URL selected";
 
                 if (IsUrl)
-                    return "ACN Timing URL";
+                    return "Race results URL";
 
                 return System.IO.Path.GetFileName(FilePath);
             }

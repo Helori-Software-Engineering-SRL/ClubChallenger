@@ -1,11 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using NameParser.Infrastructure.Data.Models;
-using Newtonsoft.Json;
 
 namespace NameParser.Infrastructure.Data
 {
@@ -442,7 +440,7 @@ namespace NameParser.Infrastructure.Data
                                 [AverageVma] FLOAT NULL,
                                 [RaceCount] INT NOT NULL DEFAULT 0,
                                 [IsSuccess] BIT NOT NULL DEFAULT 0,
-                                [Details] NVARCHAR(1000) NULL
+                                [Details] NVARCHAR(MAX) NULL
                             );
                             CREATE NONCLUSTERED INDEX [IX_RecentRaceVmaLogs_Member]
                                 ON [dbo].[RecentRaceVmaLogs] ([MemberLastName] ASC, [MemberFirstName] ASC);
@@ -463,6 +461,7 @@ namespace NameParser.Infrastructure.Data
                                 [RaceDate] DATETIME2(7) NULL,
                                 [Speed] FLOAT NOT NULL,
                                 [EstimatedVma] FLOAT NULL,
+                                [CalculationDetails] NVARCHAR(1000) NULL,
                                 CONSTRAINT [FK_RecentRaceVmaLines_RecentRaceVmaLogs_RecentRaceVmaLogId]
                                     FOREIGN KEY ([RecentRaceVmaLogId]) REFERENCES [dbo].[RecentRaceVmaLogs] ([Id]) ON DELETE CASCADE
                             );
@@ -470,6 +469,25 @@ namespace NameParser.Infrastructure.Data
                                 ON [dbo].[RecentRaceVmaLines] ([RecentRaceVmaLogId] ASC);
                             PRINT 'RecentRaceVmaLines table created';
                         END";
+                    command.ExecuteNonQuery();
+
+                    // Expand stored explanations and add per-race formula details for existing databases.
+                    command.CommandText = @"
+                        IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[RecentRaceVmaLogs]') AND type in (N'U'))
+                        AND EXISTS (
+                            SELECT * FROM sys.columns
+                            WHERE object_id = OBJECT_ID(N'[dbo].[RecentRaceVmaLogs]')
+                            AND name = 'Details' AND max_length <> -1
+                        )
+                            ALTER TABLE [dbo].[RecentRaceVmaLogs] ALTER COLUMN [Details] NVARCHAR(MAX) NULL;
+
+                        IF EXISTS (SELECT * FROM sys.objects WHERE object_id = OBJECT_ID(N'[dbo].[RecentRaceVmaLines]') AND type in (N'U'))
+                        AND NOT EXISTS (
+                            SELECT * FROM sys.columns
+                            WHERE object_id = OBJECT_ID(N'[dbo].[RecentRaceVmaLines]')
+                            AND name = 'CalculationDetails'
+                        )
+                            ALTER TABLE [dbo].[RecentRaceVmaLines] ADD [CalculationDetails] NVARCHAR(1000) NULL;";
                     command.ExecuteNonQuery();
 
                     // Add RaceId column to RecentRaceVmaLines for existing databases
@@ -507,11 +525,8 @@ namespace NameParser.Infrastructure.Data
 
                 connection.Close();
 
-                // One-time repair of mojibake accents on members already stored in the DB.
+                // Repair mojibake accents on members already stored in the database.
                 RepairMemberEncoding(context);
-
-                // One-time migration of member data from the legacy JSON files into the database.
-                SeedMembersFromJson(context);
             }
             catch (Exception ex)
             {
@@ -564,101 +579,6 @@ namespace NameParser.Infrastructure.Data
         }
 
         /// <summary>
-        /// One-time import of member/challenger data from the legacy JSON files
-        /// (Members.json, Challenge.json) into the database. Runs only while the
-        /// Members table is empty so it is safe to call on every startup.
-        /// </summary>
-        private static void SeedMembersFromJson(RaceManagementContext context)
-        {
-            try
-            {
-                if (context.Members.Any())
-                    return;
-
-                var merged = new Dictionary<string, MemberEntity>();
-
-                void Import(string fileName, bool asMember, bool asChallenger)
-                {
-                    foreach (var dto in ReadMemberDtos(fileName))
-                    {
-                        if (string.IsNullOrWhiteSpace(dto.LastName))
-                            continue;
-
-                        var key = $"{dto.FirstName?.NormalizeForComparison() ?? string.Empty}|{dto.LastName?.NormalizeForComparison() ?? string.Empty}";
-
-                        if (!merged.TryGetValue(key, out var entity))
-                        {
-                            entity = new MemberEntity
-                            {
-                                FirstName = dto.FirstName,
-                                LastName = dto.LastName,
-                                Email = dto.Email,
-                                IsMember = false,
-                                IsChallenger = false
-                            };
-                            merged[key] = entity;
-                        }
-
-                        if (string.IsNullOrWhiteSpace(entity.Email) && !string.IsNullOrWhiteSpace(dto.Email))
-                            entity.Email = dto.Email;
-
-                        if (asMember || (dto.IsMember ?? false))
-                            entity.IsMember = true;
-                        if (asChallenger || (dto.IsChallenger ?? false))
-                            entity.IsChallenger = true;
-
-                        if (dto.Vma.HasValue && !entity.VmaHistory.Any())
-                        {
-                            entity.VmaHistory.Add(new MemberVmaHistoryEntity
-                            {
-                                Vma = dto.Vma.Value,
-                                RecordedDate = DateTime.Now
-                            });
-                        }
-                    }
-                }
-
-                Import("Members.json", asMember: true, asChallenger: false);
-                Import("Challenge.json", asMember: false, asChallenger: true);
-
-                if (merged.Count == 0)
-                    return;
-
-                context.Members.AddRange(merged.Values);
-                context.SaveChanges();
-
-                System.Diagnostics.Debug.WriteLine($"Seeded {merged.Count} member(s) from JSON into the database.");
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Member seeding warning: {ex.Message}");
-                // Don't throw - allow app to continue even if seeding fails
-            }
-        }
-
-        private static IEnumerable<SeedMemberDto> ReadMemberDtos(string fileName)
-        {
-            var filePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, fileName);
-            if (!File.Exists(filePath))
-                return Enumerable.Empty<SeedMemberDto>();
-
-            var json = File.ReadAllText(filePath);
-            var dtos = JsonConvert.DeserializeObject<List<SeedMemberDto>>(json) ?? new List<SeedMemberDto>();
-
-            // Repair any mojibake (double-encoded UTF-8/Latin-1) accents coming from the
-            // legacy JSON files, mirroring JsonMemberRepository so DB-seeded members keep
-            // correct accents.
-            foreach (var dto in dtos)
-            {
-                dto.FirstName = FixEncoding(dto.FirstName);
-                dto.LastName = FixEncoding(dto.LastName);
-                dto.Email = FixEncoding(dto.Email);
-            }
-
-            return dtos;
-        }
-
-        /// <summary>
         /// Repairs mojibake (text originally UTF-8 but decoded as Latin-1, producing
         /// sequences like "Ã©" for "é"). Returns the original value when it is not
         /// mojibake or cannot be safely repaired.
@@ -685,14 +605,5 @@ namespace NameParser.Infrastructure.Data
             }
         }
 
-        private class SeedMemberDto
-        {
-            public string FirstName { get; set; }
-            public string LastName { get; set; }
-            public string Email { get; set; }
-            public bool? IsMember { get; set; }
-            public bool? IsChallenger { get; set; }
-            public double? Vma { get; set; }
-        }
     }
 }
