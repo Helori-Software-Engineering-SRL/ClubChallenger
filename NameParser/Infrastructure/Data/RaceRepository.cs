@@ -89,6 +89,22 @@ namespace NameParser.Infrastructure.Data
                             fileExtension = ".url";
                         }
                     }
+                    else if (NameParser.Infrastructure.Repositories.UltratimingRaceResultRepository.IsUltratimingUrl(filePath))
+                    {
+                        try
+                        {
+                            var json = NameParser.Infrastructure.Repositories.UltratimingRaceResultRepository.DownloadResultsJson(filePath);
+                            fileContent = System.Text.Encoding.UTF8.GetBytes(json);
+                            fileName = filePath;
+                            fileExtension = ".json";
+                        }
+                        catch (System.Exception ex)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"Error caching Ultratiming URL content: {ex.Message}");
+                            fileName = filePath;
+                            fileExtension = ".url";
+                        }
+                    }
                     else
                     {
                         // For URLs, use AcnTimingRaceResultRepository to download via API

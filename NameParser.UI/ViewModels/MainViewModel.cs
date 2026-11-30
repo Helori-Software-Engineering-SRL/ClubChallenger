@@ -538,6 +538,10 @@ namespace NameParser.UI.ViewModels
                             // O'Top presenter URLs expose several distances; select the one nearest the entered distance.
                             raceResultRepository = new OtopRaceResultRepository(DistanceKm);
                         }
+                         else if (UltratimingRaceResultRepository.IsUltratimingUrl(SelectedFilePath))
+                         {
+                             raceResultRepository = new UltratimingRaceResultRepository();
+                         }
                         else
                         {
                             // Use ACN-Timing parser for other URLs
@@ -676,6 +680,13 @@ namespace NameParser.UI.ViewModels
                                     fileExtension = ".html";
                                     _raceRepository.UpdateRaceFileContent(race.Id, contentToProcess, fileExtension);
                                 }
+                                 else if (UltratimingRaceResultRepository.IsUltratimingUrl(race.FileName))
+                                 {
+                                     var json = UltratimingRaceResultRepository.DownloadResultsJson(race.FileName);
+                                     contentToProcess = System.Text.Encoding.UTF8.GetBytes(json);
+                                     fileExtension = ".json";
+                                     _raceRepository.UpdateRaceFileContent(race.Id, contentToProcess, fileExtension);
+                                 }
                                 else if (OtopRaceResultRepository.IsOtopUrl(race.FileName))
                                 {
                                     System.Diagnostics.Debug.WriteLine($"Re-downloading O'Top content from URL: {race.FileName}");
@@ -773,6 +784,10 @@ namespace NameParser.UI.ViewModels
                                 {
                                     raceResultRepository = new PdfRaceResultRepository();
                                 }
+                                 else if (UltratimingRaceResultRepository.IsUltratimingUrl(race.FileName))
+                                 {
+                                     raceResultRepository = new UltratimingRaceResultRepository();
+                                 }
                                 else if (extension == ".json")
                                 {
                                     // Cached URL content: detect O'Top normalized payload vs ACN/chronorace JSON.
@@ -2983,6 +2998,10 @@ namespace NameParser.UI.ViewModels
                                     // O'Top presenter URL - select the distance nearest this upload's distance
                                     raceResultRepository = new OtopRaceResultRepository((double)distanceUpload.DistanceKm);
                                 }
+                                 else if (UltratimingRaceResultRepository.IsUltratimingUrl(distanceUpload.FilePath))
+                                 {
+                                     raceResultRepository = new UltratimingRaceResultRepository();
+                                 }
                                 else
                                 {
                                     // URL - use ACN Timing repository
